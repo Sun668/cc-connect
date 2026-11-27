@@ -206,6 +206,9 @@ const (
 	MsgSessionResumeUnsafe       MsgKey = "session_resume_unsafe"
 	MsgSessionCancelled          MsgKey = "session_cancelled"
 	MsgThreadWriterConflict      MsgKey = "thread_writer_conflict"
+	MsgSideChatUsage             MsgKey = "side_chat_usage"
+	MsgSideChatGroupOnly         MsgKey = "side_chat_group_only"
+	MsgSideChatStartFailed       MsgKey = "side_chat_start_failed"
 	MsgNoExecution               MsgKey = "no_execution"
 	MsgPreviousProcessing        MsgKey = "previous_processing"
 	MsgQueueFull                 MsgKey = "queue_full"
@@ -908,6 +911,27 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "此對話正在另一個用戶端開啟。請先在那裡關閉後重試，或建立新對話。",
 		LangJapanese:           "この会話は別のクライアントで開いています。そちらで閉じて再試行するか、新しいセッションを作成してください。",
 		LangSpanish:            "Esta conversación está abierta en otro cliente. Ciérrala allí y vuelve a intentarlo, o inicia una sesión nueva.",
+	},
+	MsgSideChatUsage: {
+		LangEnglish:            "Usage: `/side-chat <message>` — start an independent topic and run the message there.",
+		LangChinese:            "用法：`/side-chat <内容>` — 创建一个独立话题，并在其中执行该内容。",
+		LangTraditionalChinese: "用法：`/side-chat <內容>` — 建立一個獨立話題，並在其中執行該內容。",
+		LangJapanese:           "使い方: `/side-chat <メッセージ>` — 独立したトピックを作成し、その中でメッセージを実行します。",
+		LangSpanish:            "Uso: `/side-chat <mensaje>` — crea un tema independiente y ejecuta allí el mensaje.",
+	},
+	MsgSideChatGroupOnly: {
+		LangEnglish:            "`/side-chat` is only available in group chats.",
+		LangChinese:            "`/side-chat` 仅可在群聊中使用。",
+		LangTraditionalChinese: "`/side-chat` 僅可在群組聊天中使用。",
+		LangJapanese:           "`/side-chat` はグループチャットでのみ使用できます。",
+		LangSpanish:            "`/side-chat` solo está disponible en chats grupales.",
+	},
+	MsgSideChatStartFailed: {
+		LangEnglish:            "Failed to start the side chat. Please try again.",
+		LangChinese:            "创建独立话题失败，请重试。",
+		LangTraditionalChinese: "建立獨立話題失敗，請重試。",
+		LangJapanese:           "サイドチャットを開始できませんでした。もう一度お試しください。",
+		LangSpanish:            "No se pudo iniciar el chat paralelo. Inténtalo de nuevo.",
 	},
 	MsgFailedToStartAgentSession: {
 		LangEnglish:            "❌ Error: failed to start agent session",

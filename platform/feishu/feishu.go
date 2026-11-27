@@ -128,8 +128,10 @@ func init() {
 type replyContext struct {
 	messageID        string
 	chatID           string
+	chatType         string
 	sessionKey       string
 	bootstrapThread  bool
+	forceThread      bool
 	receiptEmoji     string // persistent reaction owned by the accepted-message callback
 	receiptMessageID string
 	// receiveIDType selects which Feishu ID space chatID belongs to:
@@ -162,6 +164,7 @@ type Platform struct {
 	shareSessionInChannel      bool
 	threadIsolation            bool
 	workspaceBindingScope      string
+	sideChats                  *sideChatStore
 	groupChatHistoryShare      bool
 	// noReplyToTrigger: when true, send via Create instead of Im.Message.Reply (no quote to the user's message).
 	noReplyToTrigger bool
@@ -424,6 +427,10 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 	if appID == "" || appSecret == "" {
 		return nil, fmt.Errorf("%s: app_id and app_secret are required", name)
 	}
+	sideChats, err := newSideChatStore(sideChatStorePath(opts, name, appID))
+	if err != nil {
+		return nil, fmt.Errorf("%s: load side-chat state: %w", name, err)
+	}
 	if v, ok := opts["domain"].(string); ok {
 		v = strings.TrimSpace(v)
 		if v != "" {
@@ -648,6 +655,7 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		shareSessionInChannel:      shareSessionInChannel,
 		threadIsolation:            threadIsolation,
 		workspaceBindingScope:      workspaceBindingScope,
+		sideChats:                  sideChats,
 		groupChatHistoryShare:      groupChatHistoryShare,
 		resolveMentions:            resolveMentionsOpt,
 		noReplyToTrigger:           noReplyToTrigger,
@@ -1829,8 +1837,9 @@ func (p *Platform) groupHistoryScope(msg *larkim.EventMessage, chatID string) st
 	if chatID == "" {
 		return ""
 	}
-	if p.threadIsolation && msg != nil && stringValue(msg.ChatType) == "group" {
-		if rootID := threadRootID(msg); rootID != "" {
+	if msg != nil && stringValue(msg.ChatType) == "group" {
+		if rootID := threadRootID(msg); rootID != "" &&
+			(p.threadIsolation || p.isSideChatSessionKey(p.sideChatSessionKey(chatID, rootID))) {
 			return "thread:" + chatID + ":" + rootID
 		}
 	}
@@ -2095,6 +2104,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 	// Pre-compute sessionKey so the @bot filter below can consult the active
 	// thread set; sessionKey is also used downstream for dispatch.
 	sessionKey := p.makeSessionKey(msg, chatID, userID)
+	sideChatSession := p.isSideChatSessionKey(sessionKey)
 	botOpenID := p.getBotOpenID()
 	filterActive := botOpenID != "" || p.IsGroupFilterDegraded()
 	botMentioned := botOpenID != "" && isBotMentioned(msg.Mentions, botOpenID)
@@ -2118,7 +2128,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 	// existing mention filter and before allow_from: the chat controls whether
 	// cc-connect may observe the conversation, while allow_from controls who may
 	// trigger an agent turn.
-	if p.groupChatHistoryShare && chatType == "group" && !groupReplyAllForChat && botOpenID != "" &&
+	if p.groupChatHistoryShare && chatType == "group" && !sideChatSession && !groupReplyAllForChat && botOpenID != "" &&
 		!botMentioned && !atEveryone && isGroupHistoryMessageType(msgType) {
 		if !core.AllowList(p.allowChat, chatID) {
 			slog.Debug(p.tag()+": group history ignored for unauthorized chat", "chat_id", chatID)
@@ -2141,6 +2151,12 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 	if chatType == "group" && !groupReplyAllForChat && filterActive {
 		if !botMentioned {
 			switch {
+			// A /side-chat thread is deliberately bot-owned after creation.
+			// Every reply in it continues that isolated agent session without
+			// requiring another @mention.
+			case sideChatSession:
+				slog.Debug(p.tag()+": accepting side-chat follow-up without mention",
+					"chat_id", chatID, "session_key", sessionKey, "message_id", messageID)
 			// Feishu @all sends {"text":"@_all"} with 0 mentions.
 			case atEveryone:
 				slog.Debug(p.tag()+": responding to @all message", "chat_id", chatID)
@@ -2231,7 +2247,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		}
 	}
 
-	rctx := replyContext{messageID: messageID, chatID: chatID, sessionKey: sessionKey}
+	rctx := replyContext{messageID: messageID, chatID: chatID, chatType: chatType, sessionKey: sessionKey}
 	var groupHistoryCtx groupHistoryContext
 	if p.groupChatHistoryShare && chatType == "group" && !groupReplyAllForChat && botOpenID != "" && (botMentioned || atEveryone) {
 		scope := p.groupHistoryScope(msg, chatID)
@@ -2307,7 +2323,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 	// exception: earlier unmentioned messages were never dispatched to the
 	// agent, so bootstrap its context from the parent/root reply chain once.
 	var quoted quotedMessage
-	if parentID != "" && (!p.threadIsolation || !isThreadSessionKey(sessionKey) || rctx.bootstrapThread) {
+	if parentID != "" && (!p.isIsolatedThreadSession(sessionKey) || rctx.bootstrapThread) {
 		quoted = p.fetchQuotedMessage(ctx, parentID)
 	}
 	historyText := p.formatGroupHistory(groupHistoryCtx)
@@ -2341,6 +2357,42 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 			return
 		}
 		text := stripMentions(textBody.Text, mentions, p.getBotOpenID())
+		if prompt, sideChatCommand := parseSideChatCommand(text); sideChatCommand {
+			if rctx.chatType != "group" {
+				if err := p.dispatchPlatform().Send(ctx, rctx, p.localize(core.MsgSideChatGroupOnly,
+					"`/side-chat` is only available in group chats.")); err != nil {
+					slog.Warn(p.tag()+": send side-chat group-only hint", "error", err)
+				}
+				return
+			}
+			if prompt == "" {
+				if err := p.dispatchPlatform().Send(ctx, rctx, p.localize(core.MsgSideChatUsage,
+					"Usage: `/side-chat <message>` — start an independent topic and run the message there.")); err != nil {
+					slog.Warn(p.tag()+": send side-chat usage", "error", err)
+				}
+				return
+			}
+			sideSessionKey, err := p.registerSideChat(chatID, messageID)
+			if err != nil {
+				slog.Error(p.tag()+": start side-chat", "chat_id", chatID, "message_id", messageID, "error", err)
+				if sendErr := p.dispatchPlatform().Send(ctx, rctx, p.localize(core.MsgSideChatStartFailed,
+					"Failed to start the side chat. Please try again.")); sendErr != nil {
+					slog.Warn(p.tag()+": send side-chat failure", "error", sendErr)
+				}
+				return
+			}
+			sessionKey = sideSessionKey
+			rctx.sessionKey = sideSessionKey
+			rctx.forceThread = true
+			p.markThreadSessionActive(sideSessionKey)
+			text = prompt
+			// A side chat starts with a clean agent context. Group-history
+			// context waiting for the main conversation remains untouched.
+			historyText = ""
+			groupHistoryCtx = groupHistoryContext{}
+			slog.Info(p.tag()+": side-chat started",
+				"chat_id", chatID, "root_message_id", messageID, "session_key", sideSessionKey)
+		}
 		// On-demand quoted-file retrieval (issue #1560): the filter
 		// decides whether ANY of the quoted file candidates are eligible
 		// (gates: @bot mention AND same IM user as the trigger). Only
@@ -4591,9 +4643,10 @@ func isAttachmentMsgType(msgType string) bool {
 // markThreadSessionActive records that a thread sessionKey has been engaged
 // by an @bot message, enabling attachment-only follow-ups inside the thread.
 // It reports whether this call activated the thread for the first time. It is
-// a no-op when thread isolation is disabled or sessionKey is not a thread key.
+// a no-op unless sessionKey belongs to a globally isolated thread or a
+// /side-chat thread.
 func (p *Platform) markThreadSessionActive(sessionKey string) bool {
-	if !p.threadIsolation || !isThreadSessionKey(sessionKey) {
+	if !p.isIsolatedThreadSession(sessionKey) {
 		return false
 	}
 	_, loaded := p.activeThreadSessions.LoadOrStore(sessionKey, time.Now())
@@ -4608,7 +4661,7 @@ func (p *Platform) markThreadSessionActive(sessionKey string) bool {
 // attachment_wait = "mention" the engagement expires after attachment_wait_secs
 // without an @bot message; otherwise it lasts for the process lifetime.
 func (p *Platform) isActiveThreadSession(sessionKey string) bool {
-	if !p.threadIsolation || !isThreadSessionKey(sessionKey) {
+	if !p.isIsolatedThreadSession(sessionKey) {
 		return false
 	}
 	v, ok := p.activeThreadSessions.Load(sessionKey)
@@ -4661,15 +4714,21 @@ func threadRootID(msg *larkim.EventMessage) string {
 // TODO: Session-key derivation and reply-thread behavior are split across multiple code paths here.
 // Should revisit thread/root handling without changing thread_isolation=false behavior.
 func (p *Platform) makeSessionKey(msg *larkim.EventMessage, chatID, userID string) string {
-	if p.threadIsolation && msg != nil && stringValue(msg.ChatType) == "group" {
+	if msg != nil && stringValue(msg.ChatType) == "group" {
 		// A plain reply in the main channel is answered in a new thread
 		// on the reply itself (reply_in_thread): it roots its own session.
 		rootID := threadRootID(msg)
-		if rootID == "" {
+		if rootID != "" {
+			key := p.sideChatSessionKey(chatID, rootID)
+			if p.threadIsolation || p.isSideChatSessionKey(key) {
+				return key
+			}
+		}
+		if p.threadIsolation && rootID == "" {
 			rootID = stringValue(msg.MessageId)
 		}
-		if rootID != "" {
-			return fmt.Sprintf("%s:%s:root:%s", p.tag(), chatID, rootID)
+		if p.threadIsolation && rootID != "" {
+			return p.sideChatSessionKey(chatID, rootID)
 		}
 	}
 	if p.shareSessionInChannel {
@@ -4766,7 +4825,7 @@ func (p *Platform) shouldReplyInThread(rc replyContext) bool {
 	if rc.messageID == "" {
 		return false
 	}
-	return p.threadIsolation && isThreadSessionKey(rc.sessionKey)
+	return rc.forceThread || p.isIsolatedThreadSession(rc.sessionKey)
 }
 
 // shouldUseThreadOrReplyAPI is true when we should call Im.Message.Reply (optionally with ReplyInThread).
@@ -5302,7 +5361,8 @@ func isThreadSessionKey(sessionKey string) bool {
 // its parent chat directory without changing the agent session boundary.
 // The returned value omits the platform name; core prepends it.
 func (p *Platform) ChannelKeyFromSessionKey(sessionKey string) (string, bool) {
-	if !p.threadIsolation {
+	sideChat := p.isSideChatSessionKey(sessionKey)
+	if !p.threadIsolation && !sideChat {
 		return "", false
 	}
 	// Four segments: <platform>:<chatID>:root|thread:<rootID>.
@@ -5314,7 +5374,7 @@ func (p *Platform) ChannelKeyFromSessionKey(sessionKey string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if p.workspaceBindingScope == "chat" {
+	if sideChat || p.workspaceBindingScope == "chat" {
 		return parts[1], true
 	}
 	return parts[1] + ":topic:" + rootID, true

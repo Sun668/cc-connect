@@ -1117,6 +1117,13 @@ in chat scope; bind the desired group directory once when enabling this option.
 The group binding survives restarts, without editing local binding records.
 Concurrent tasks share files in that directory; avoid conflicting edits.
 
+When the group should normally keep its non-threaded session behavior, use
+`/side-chat <message>` to start only that task in an independent Feishu topic.
+The message is required; `/side-chat` by itself returns usage help and does not
+create a topic. Replies inside the created topic continue its own agent session.
+Each side chat and the main conversation can run concurrently without sharing
+conversation history. They may still share the same files, so avoid conflicting edits.
+
 ### Commands
 
 ```
