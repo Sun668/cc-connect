@@ -161,6 +161,7 @@ type Platform struct {
 	respondToAtEveryoneAndHere bool
 	shareSessionInChannel      bool
 	threadIsolation            bool
+	workspaceBindingScope      string
 	groupChatHistoryShare      bool
 	// noReplyToTrigger: when true, send via Create instead of Im.Message.Reply (no quote to the user's message).
 	noReplyToTrigger bool
@@ -466,6 +467,19 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 	respondToAtEveryoneAndHere, _ := opts["respond_to_at_everyone_and_here"].(bool)
 	shareSessionInChannel, _ := opts["share_session_in_channel"].(bool)
 	threadIsolation, _ := opts["thread_isolation"].(bool)
+	workspaceBindingScope := "thread"
+	if raw, exists := opts["workspace_binding_scope"]; exists {
+		scope, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s: workspace_binding_scope must be a string (thread or chat)", name)
+		}
+		if scope = strings.ToLower(strings.TrimSpace(scope)); scope != "" {
+			if scope != "thread" && scope != "chat" {
+				return nil, fmt.Errorf("%s: workspace_binding_scope must be thread or chat", name)
+			}
+			workspaceBindingScope = scope
+		}
+	}
 	groupChatHistoryShare, _ := opts["group_chat_history_share"].(bool)
 	resolveMentionsOpt, _ := opts["resolve_mentions"].(bool)
 	noReplyToTrigger := false
@@ -633,6 +647,7 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		respondToAtEveryoneAndHere: respondToAtEveryoneAndHere,
 		shareSessionInChannel:      shareSessionInChannel,
 		threadIsolation:            threadIsolation,
+		workspaceBindingScope:      workspaceBindingScope,
 		groupChatHistoryShare:      groupChatHistoryShare,
 		resolveMentions:            resolveMentionsOpt,
 		noReplyToTrigger:           noReplyToTrigger,
@@ -1579,9 +1594,10 @@ func (p *Platform) prepareReceiptAcknowledgement(msg *core.Message) {
 	}
 }
 
-// populateWorkspaceChannelKeys keeps workspace binding scope aligned with the
-// session scope. In Feishu topic mode the session key contains the root message
-// ID, while the legacy chat-level binding remains the default for new topics.
+// populateWorkspaceChannelKeys controls directory binding independently of
+// session isolation. Chat scope keeps one binding per group while separate
+// thread/root sessions can execute tasks concurrently. Thread scope preserves
+// the legacy per-topic behavior and its chat-default migration path.
 func (p *Platform) populateWorkspaceChannelKeys(msg *core.Message) {
 	if msg == nil || msg.ChannelKey != "" {
 		return
@@ -1591,7 +1607,7 @@ func (p *Platform) populateWorkspaceChannelKeys(msg *core.Message) {
 		return
 	}
 	msg.ChannelKey = rctx.chatID
-	if !p.threadIsolation {
+	if !p.threadIsolation || p.workspaceBindingScope == "chat" {
 		return
 	}
 	parts := strings.SplitN(rctx.sessionKey, ":", 3)
@@ -5282,6 +5298,8 @@ func isThreadSessionKey(sessionKey string) bool {
 // collapse every thread in a chat onto one binding, so the layout is declared
 // here instead of being hardcoded in core.
 //
+// With workspace_binding_scope="chat", the same thread session resolves to
+// its parent chat directory without changing the agent session boundary.
 // The returned value omits the platform name; core prepends it.
 func (p *Platform) ChannelKeyFromSessionKey(sessionKey string) (string, bool) {
 	if !p.threadIsolation {
@@ -5295,6 +5313,9 @@ func (p *Platform) ChannelKeyFromSessionKey(sessionKey string) (string, bool) {
 	rootID, ok := parseThreadRootID(parts[2] + ":" + parts[3])
 	if !ok {
 		return "", false
+	}
+	if p.workspaceBindingScope == "chat" {
+		return parts[1], true
 	}
 	return parts[1] + ":topic:" + rootID, true
 }

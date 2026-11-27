@@ -998,6 +998,26 @@ base_dir = "~/workspaces"
 type = "claudecode"
 ```
 
+### 飞书：每群绑定一次目录，同一个人多个任务并行
+
+在飞书平台的 `[projects.platforms.options]` 中设置：
+
+```toml
+thread_isolation = true
+workspace_binding_scope = "chat"
+share_session_in_channel = false
+```
+
+之后，在每个新群发送一次 `/workspace init /本机绝对目录`。该绑定属于整个群，
+后续顶层消息自动使用同一目录；每条根消息仍独立启动 Agent 会话，因此同一个人
+发出的多个任务可同时运行。在某个任务的话题内回复则继续该任务。私聊行为保持不变。
+
+`workspace_binding_scope` 默认为 `"thread"`，兼容原有按话题绑定目录的行为。
+设为 `"chat"` 后，`/workspace` 及其 `init`、`bind`、`route`、`unbind` 子命令
+均操作群级绑定。原有话题绑定记录会保留，但在 chat 模式下不被选中；首次启用时，
+在群里绑定一次所需目录即可。绑定重启后保留，不需要再手工修改本地绑定文件。
+并行任务共用同一目录里的文件，应避免同时修改同一文件。
+
 ### 命令
 
 ```

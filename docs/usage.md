@@ -1094,6 +1094,29 @@ base_dir = "~/workspaces"
 type = "claudecode"
 ```
 
+### Feishu: bind one directory per group and run tasks concurrently
+
+Under the Feishu platform's `[projects.platforms.options]`, configure:
+
+```toml
+thread_isolation = true
+workspace_binding_scope = "chat"
+share_session_in_channel = false
+```
+
+Then send `/workspace init /absolute/project/path` once in each group. The
+binding belongs to the entire group, so later top-level messages automatically
+use that directory. Each root message still starts an independent agent session,
+allowing multiple tasks from the same user to run concurrently. Replies inside
+one task continue that task's conversation. Private chats are unchanged.
+
+`workspace_binding_scope` defaults to `"thread"` for backward compatibility.
+With `"chat"`, `/workspace`, `init`, `bind`, `route`, and `unbind` all act on the
+group binding. Existing topic-specific bindings are retained but are not selected
+in chat scope; bind the desired group directory once when enabling this option.
+The group binding survives restarts, without editing local binding records.
+Concurrent tasks share files in that directory; avoid conflicting edits.
+
 ### Commands
 
 ```
