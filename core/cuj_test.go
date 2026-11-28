@@ -1401,6 +1401,119 @@ func TestCUJ_A5_FileReachesAgent(t *testing.T) {
 	}
 }
 
+// CUJ-A10 · Files bridge in both directions while ordinary text stays local.
+// Proactive delivery writes directly to the target platform and never re-enters
+// ReceiveMessage, so each inbound file is copied exactly once rather than
+// bouncing between the two rules.
+func TestCUJ_A10_BidirectionalFileForwardingDoesNotLoop(t *testing.T) {
+	feishu := newMessageForwardTargetPlatform("feishu")
+	weixin := newMessageForwardTargetPlatform("weixin")
+	feishuAgent := &cujAgent{}
+	weixinAgent := &cujAgent{}
+	feishuEngine := NewEngine("feishu-project", feishuAgent, []Platform{feishu}, "", LangEnglish)
+	weixinEngine := NewEngine("weixin-project", weixinAgent, []Platform{weixin}, "", LangEnglish)
+	manager := NewMessageForwardManager([]MessageForwardRule{
+		{
+			FromProject: "feishu-project", FromPlatform: "feishu", FromSession: "feishu:bridge:user",
+			ToProject: "weixin-project", ToSession: "weixin:dm:user@im.wechat", Files: true, ForwardOnly: true,
+		},
+		{
+			FromProject: "weixin-project", FromPlatform: "weixin", FromSession: "weixin:dm:user@im.wechat",
+			ToProject: "feishu-project", ToSession: "feishu:bridge:user", Files: true, ForwardOnly: true,
+		},
+	})
+	manager.RegisterEngine("feishu-project", feishuEngine)
+	manager.RegisterEngine("weixin-project", weixinEngine)
+	feishuEngine.SetMessageForwardManager(manager)
+	weixinEngine.SetMessageForwardManager(manager)
+
+	agentStats := func(agent *cujAgent) (prompts, fileSends int) {
+		agent.mu.Lock()
+		sessions := append([]*cujAgentSession(nil), agent.sessions...)
+		agent.mu.Unlock()
+		for _, session := range sessions {
+			prompts += len(session.getSentPrompts())
+			for _, files := range session.getSentFiles() {
+				if len(files) > 0 {
+					fileSends++
+				}
+			}
+		}
+		return prompts, fileSends
+	}
+	waitFor := func(description string, condition func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if condition() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", description)
+	}
+
+	// User action 1: a file from another Feishu session follows the normal
+	// agent path and does not cross the bridge.
+	feishuEngine.ReceiveMessage(feishu, &Message{
+		SessionKey: "feishu:other:user", Platform: "feishu", MessageID: "other-file",
+		UserID: "user", Content: "inspect locally", ReplyCtx: "feishu-other-ctx",
+		Files: []FileAttachment{{FileName: "local.txt", Data: []byte("local")}},
+	})
+	waitFor("non-matching Feishu file to reach agent", func() bool {
+		_, fileSends := agentStats(feishuAgent)
+		return fileSends == 1
+	})
+	if len(weixin.files) != 0 {
+		t.Fatalf("non-matching Feishu session crossed bridge: files=%v", weixin.files)
+	}
+
+	// User action 2: a file from the configured Feishu session appears once in
+	// Weixin and forward_only keeps it away from the Feishu agent.
+	feishuEngine.ReceiveMessage(feishu, &Message{
+		SessionKey: "feishu:bridge:user", Platform: "feishu", MessageID: "file-1",
+		UserID: "user", Content: "bridge this", ReplyCtx: "feishu-bridge-ctx",
+		Files: []FileAttachment{{FileName: "from-feishu.txt", Data: []byte("from feishu")}},
+	})
+	if len(weixin.files) != 1 || weixin.files[0].FileName != "from-feishu.txt" {
+		t.Fatalf("Weixin files = %#v, want one Feishu file", weixin.files)
+	}
+	if len(feishu.files) != 0 {
+		t.Fatalf("Feishu received a looped-back file: %#v", feishu.files)
+	}
+	if _, fileSends := agentStats(feishuAgent); fileSends != 1 {
+		t.Fatalf("Feishu agent file sends = %d, want 1 (only the non-matching session)", fileSends)
+	}
+
+	// User action 3: a Weixin file appears once in Feishu, does not reach the
+	// Weixin agent, and does not bounce back into Weixin as a second delivery.
+	weixinEngine.ReceiveMessage(weixin, &Message{
+		SessionKey: "weixin:dm:user@im.wechat", Platform: "weixin", MessageID: "file-2",
+		UserID: "user@im.wechat", Content: "bridge this", ReplyCtx: "weixin-ctx",
+		Files: []FileAttachment{{FileName: "from-weixin.txt", Data: []byte("from weixin")}},
+	})
+	if len(feishu.files) != 1 || feishu.files[0].FileName != "from-weixin.txt" {
+		t.Fatalf("Feishu files = %#v, want one Weixin file", feishu.files)
+	}
+	if len(weixin.files) != 1 {
+		t.Fatalf("Weixin file count = %d, want 1 (no forwarding loop)", len(weixin.files))
+	}
+	if prompts, _ := agentStats(weixinAgent); prompts != 0 {
+		t.Fatalf("Weixin agent prompts = %d, want 0 for forward-only file", prompts)
+	}
+
+	// User action 4: ordinary text in the configured bridge session selects no
+	// payload under a files-only rule, so it still follows the normal Agent path.
+	feishuEngine.ReceiveMessage(feishu, &Message{
+		SessionKey: "feishu:bridge:user", Platform: "feishu", MessageID: "text-1",
+		UserID: "user", Content: "ordinary text", ReplyCtx: "feishu-bridge-ctx",
+	})
+	waitFor("ordinary bridge-session text to reach agent", func() bool {
+		prompts, _ := agentStats(feishuAgent)
+		return prompts == 2
+	})
+}
+
 // CUJ-A6 / A7 are intentionally covered at the platform layer
 // (mention-strip + group_only) — they require platform-specific @ syntax
 // and are not portable across all platforms with the stub. Marking as

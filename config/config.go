@@ -106,6 +106,7 @@ type Config struct {
 	OutgoingRateLimit  OutgoingRateLimitConfig `toml:"outgoing_rate_limit"` // outgoing message throttling
 	Dedup              DedupConfig             `toml:"dedup"`               // engine-level message ID deduplication
 	Relay              RelayConfig             `toml:"relay"`               // bot-to-bot relay behavior
+	MessageForward     MessageForwardConfig    `toml:"message_forward"`     // config-driven cross-project message forwarding
 	Cron               CronConfig              `toml:"cron"`
 	Queue              QueueConfig             `toml:"queue"`
 	Webhook            WebhookConfig           `toml:"webhook"`
@@ -148,6 +149,28 @@ type Config struct {
 	// (50 MiB). Raise it to send larger files; the request body limit on the
 	// API side scales with this value to account for base64 expansion.
 	MaxAttachmentSizeMB int `toml:"max_attachment_size_mb,omitempty"`
+}
+
+// MessageForwardConfig controls deterministic platform-to-platform forwarding.
+// It is disabled by default and must be explicitly enabled in config.toml.
+type MessageForwardConfig struct {
+	Enabled bool                       `toml:"enabled"`
+	Rules   []MessageForwardRuleConfig `toml:"rules"`
+}
+
+// MessageForwardRuleConfig selects one inbound project/platform and one
+// proactive target session. Payload switches are explicit so adding a rule
+// never starts forwarding more user data than the operator intended.
+type MessageForwardRuleConfig struct {
+	FromProject  string `toml:"from_project"`
+	FromPlatform string `toml:"from_platform"`
+	FromSession  string `toml:"from_session,omitempty"`
+	ToProject    string `toml:"to_project"`
+	ToSession    string `toml:"to_session"`
+	Text         bool   `toml:"text"`
+	Images       bool   `toml:"images"`
+	Files        bool   `toml:"files"`
+	ForwardOnly  bool   `toml:"forward_only"`
 }
 
 // CronConfig controls cron job behavior.
@@ -1171,7 +1194,84 @@ func (c *Config) validateInternal(permissive bool) error {
 			return err
 		}
 	}
+	if err := validateMessageForwardConfig(c); err != nil {
+		return err
+	}
 	return nil
+}
+
+func validateMessageForwardConfig(c *Config) error {
+	if !c.MessageForward.Enabled {
+		return nil
+	}
+	if len(c.MessageForward.Rules) == 0 {
+		return fmt.Errorf("config: message_forward.enabled requires at least one [[message_forward.rules]] entry")
+	}
+
+	projects := make(map[string]ProjectConfig, len(c.Projects))
+	for _, project := range c.Projects {
+		projects[project.Name] = project
+	}
+	for i, rule := range c.MessageForward.Rules {
+		prefix := fmt.Sprintf("message_forward.rules[%d]", i)
+		if strings.TrimSpace(rule.FromProject) == "" {
+			return fmt.Errorf("config: %s.from_project is required", prefix)
+		}
+		if strings.TrimSpace(rule.FromPlatform) == "" {
+			return fmt.Errorf("config: %s.from_platform is required", prefix)
+		}
+		if strings.TrimSpace(rule.ToProject) == "" {
+			return fmt.Errorf("config: %s.to_project is required", prefix)
+		}
+		if strings.TrimSpace(rule.ToSession) == "" {
+			return fmt.Errorf("config: %s.to_session is required", prefix)
+		}
+		if !rule.Text && !rule.Images && !rule.Files {
+			return fmt.Errorf("config: %s must enable at least one of text, images, or files", prefix)
+		}
+		if (rule.Images || rule.Files) && strings.EqualFold(strings.TrimSpace(c.AttachmentSend), "off") {
+			return fmt.Errorf("config: %s forwards attachments but attachment_send is off", prefix)
+		}
+
+		source, ok := projects[rule.FromProject]
+		if !ok {
+			return fmt.Errorf("config: %s.from_project %q does not exist", prefix, rule.FromProject)
+		}
+		if !projectHasPlatform(source, rule.FromPlatform) {
+			return fmt.Errorf("config: %s.from_platform %q is not configured in project %q", prefix, rule.FromPlatform, rule.FromProject)
+		}
+		if rule.FromSession != "" {
+			sourcePlatform, _, ok := strings.Cut(rule.FromSession, ":")
+			if !ok || strings.TrimSpace(sourcePlatform) == "" {
+				return fmt.Errorf("config: %s.from_session must start with a platform name followed by ':'", prefix)
+			}
+			if !strings.EqualFold(strings.TrimSpace(sourcePlatform), strings.TrimSpace(rule.FromPlatform)) {
+				return fmt.Errorf("config: %s.from_session targets platform %q, but from_platform is %q", prefix, sourcePlatform, rule.FromPlatform)
+			}
+		}
+
+		target, ok := projects[rule.ToProject]
+		if !ok {
+			return fmt.Errorf("config: %s.to_project %q does not exist", prefix, rule.ToProject)
+		}
+		targetPlatform, _, ok := strings.Cut(rule.ToSession, ":")
+		if !ok || strings.TrimSpace(targetPlatform) == "" {
+			return fmt.Errorf("config: %s.to_session must start with a platform name followed by ':'", prefix)
+		}
+		if !projectHasPlatform(target, targetPlatform) {
+			return fmt.Errorf("config: %s.to_session targets platform %q, which is not configured in project %q", prefix, targetPlatform, rule.ToProject)
+		}
+	}
+	return nil
+}
+
+func projectHasPlatform(project ProjectConfig, platformName string) bool {
+	for _, platform := range project.Platforms {
+		if strings.EqualFold(strings.TrimSpace(platform.Type), strings.TrimSpace(platformName)) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateDisplayConfig(prefix string, display *DisplayConfig) error {

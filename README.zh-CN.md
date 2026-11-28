@@ -635,6 +635,7 @@ cc-connect send --tts "你好"
 ## 📚 文档
 
 - [使用指南](docs/usage.zh-CN.md) — 完整功能文档
+- [跨平台文件转发](docs/message-forward.zh-CN.md) — 飞书与微信双向附件转发安装和配置
 - [INSTALL.md](INSTALL.md) — AI Agent 友好的安装指南
 - [config.example.toml](config.example.toml) — 配置模板
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Issue / PR 提交流程与贡献说明

@@ -420,6 +420,7 @@ type Engine struct {
 	instantReply        InstantReplyCfg
 	references          ReferenceRenderCfg
 	relayManager        *RelayManager
+	messageForwarder    *MessageForwardManager
 	eventIdleTimeout    time.Duration
 	staleLockBreakAfter time.Duration // busy-lock stale-break threshold; 0 disables
 	maxTurnTime         time.Duration // absolute wall-clock cap per turn (0 = disabled)
@@ -1525,6 +1526,10 @@ func (e *Engine) SetMaxQueuedMessages(n int) {
 
 func (e *Engine) SetRelayManager(rm *RelayManager) {
 	e.relayManager = rm
+}
+
+func (e *Engine) SetMessageForwardManager(manager *MessageForwardManager) {
+	e.messageForwarder = manager
 }
 
 func (e *Engine) RelayManager() *RelayManager {
@@ -3116,6 +3121,22 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		UserName:   msg.UserName,
 		Content:    msg.Content,
 	})
+
+	if e.messageForwarder != nil {
+		// Forwarding is synchronous so the platform attachment buffers remain
+		// valid until every configured target has accepted them. The manager
+		// logs each failure with route context and still attempts later rules.
+		forwardOnly, _ := e.messageForwarder.ForwardMessage(e.name, p.Name(), msg)
+		if forwardOnly {
+			slog.Info("message consumed by forward-only rule",
+				"project", e.name,
+				"platform", p.Name(),
+				"session", msg.SessionKey,
+				"message_id", msg.MessageID,
+			)
+			return
+		}
+	}
 
 	// Voice message: transcribe to text first
 	if msg.Audio != nil {
