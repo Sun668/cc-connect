@@ -3126,9 +3126,15 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		// Forwarding is synchronous so the platform attachment buffers remain
 		// valid until every configured target has accepted them. The manager
 		// logs each failure with route context and still attempts later rules.
-		forwardOnly, _ := e.messageForwarder.ForwardMessage(e.name, p.Name(), msg)
-		if forwardOnly {
-			slog.Info("message consumed by forward-only rule",
+		decision, _ := e.messageForwarder.RouteMessage(e.name, p.Name(), msg)
+		if decision.ChatRequested {
+			if decision.ChatContent == "" {
+				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgMessageForwardChatUsage))
+				return
+			}
+			msg.Content = decision.ChatContent
+		} else if decision.Consumed {
+			slog.Info("message consumed by forwarding rule",
 				"project", e.name,
 				"platform", p.Name(),
 				"session", msg.SessionKey,

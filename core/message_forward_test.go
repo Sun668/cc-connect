@@ -24,7 +24,7 @@ func (p *messageForwardTargetPlatform) ReconstructReplyCtx(sessionKey string) (a
 	return "forward:" + sessionKey, nil
 }
 
-func TestMessageForwardManager_ForwardsSelectedPayloadAcrossProjects(t *testing.T) {
+func TestMessageForwardManager_ForwardsCompletePayloadAcrossProjects(t *testing.T) {
 	targetPlatform := newMessageForwardTargetPlatform("weixin")
 	targetEngine := NewEngine("target", &stubAgent{}, []Platform{targetPlatform}, "", LangEnglish)
 	manager := NewMessageForwardManager([]MessageForwardRule{{
@@ -32,9 +32,6 @@ func TestMessageForwardManager_ForwardsSelectedPayloadAcrossProjects(t *testing.
 		FromPlatform: "feishu",
 		ToProject:    "target",
 		ToSession:    "weixin:dm:user@im.wechat",
-		Text:         true,
-		Images:       true,
-		Files:        true,
 	}})
 	manager.RegisterEngine("target", targetEngine)
 
@@ -44,8 +41,9 @@ func TestMessageForwardManager_ForwardsSelectedPayloadAcrossProjects(t *testing.
 		Images:    []ImageAttachment{{FileName: "shot.png", MimeType: "image/png", Data: []byte("image")}},
 		Files:     []FileAttachment{{FileName: "report.pdf", MimeType: "application/pdf", Data: []byte("file")}},
 	}
-	if err := manager.Forward("source", "FEISHU", msg); err != nil {
-		t.Fatalf("Forward() error = %v", err)
+	consumed, err := manager.ForwardMessage("source", "FEISHU", msg)
+	if err != nil || !consumed {
+		t.Fatalf("ForwardMessage() = (%t, %v), want (true, nil)", consumed, err)
 	}
 
 	if got := targetPlatform.getSent(); len(got) != 1 || got[0] != "forward this" {
@@ -62,121 +60,94 @@ func TestMessageForwardManager_ForwardsSelectedPayloadAcrossProjects(t *testing.
 	}
 }
 
-func TestMessageForwardManager_RespectsPayloadAndSourceFilters(t *testing.T) {
+func TestMessageForwardManager_RespectsSourceFilters(t *testing.T) {
 	targetPlatform := newMessageForwardTargetPlatform("weixin")
 	targetEngine := NewEngine("target", &stubAgent{}, []Platform{targetPlatform}, "", LangEnglish)
 	manager := NewMessageForwardManager([]MessageForwardRule{{
 		FromProject:  "source",
 		FromPlatform: "feishu",
+		FromSession:  "feishu:bridge:user",
 		ToProject:    "target",
 		ToSession:    "weixin:dm:user@im.wechat",
-		Files:        true,
 	}})
 	manager.RegisterEngine("target", targetEngine)
 
-	msg := &Message{
-		Content: "must not be copied",
-		Images:  []ImageAttachment{{FileName: "must-not-copy.png", Data: []byte("image")}},
-		Files:   []FileAttachment{{FileName: "copy.txt", Data: []byte("file")}},
-	}
-	if err := manager.Forward("other-source", "feishu", msg); err != nil {
-		t.Fatalf("mismatched source Forward() error = %v", err)
-	}
-	if err := manager.Forward("source", "telegram", msg); err != nil {
-		t.Fatalf("mismatched platform Forward() error = %v", err)
-	}
-	if len(targetPlatform.files) != 0 {
-		t.Fatalf("mismatched routes forwarded files: %#v", targetPlatform.files)
-	}
-
-	if err := manager.Forward("source", "feishu", msg); err != nil {
-		t.Fatalf("matching Forward() error = %v", err)
+	for _, tc := range []struct {
+		project, platform, session string
+	}{
+		{"other-source", "feishu", "feishu:bridge:user"},
+		{"source", "telegram", "feishu:bridge:user"},
+		{"source", "feishu", "feishu:other:user"},
+	} {
+		consumed, err := manager.ForwardMessage(tc.project, tc.platform, &Message{SessionKey: tc.session, Content: "must stay local"})
+		if err != nil || consumed {
+			t.Fatalf("ForwardMessage(%q, %q, %q) = (%t, %v), want (false, nil)", tc.project, tc.platform, tc.session, consumed, err)
+		}
 	}
 	if got := targetPlatform.getSent(); len(got) != 0 {
-		t.Fatalf("text unexpectedly forwarded: %#v", got)
-	}
-	if len(targetPlatform.images) != 0 {
-		t.Fatalf("images unexpectedly forwarded: %#v", targetPlatform.images)
-	}
-	if len(targetPlatform.files) != 1 || targetPlatform.files[0].FileName != "copy.txt" {
-		t.Fatalf("target files = %#v", targetPlatform.files)
+		t.Fatalf("mismatched routes forwarded text: %#v", got)
 	}
 }
 
-func TestMessageForwardManager_MissingTargetReturnsError(t *testing.T) {
+func TestMessageForwardManager_MissingTargetConsumesAndReturnsError(t *testing.T) {
 	manager := NewMessageForwardManager([]MessageForwardRule{{
-		FromProject:  "source",
-		FromPlatform: "feishu",
-		ToProject:    "missing",
-		ToSession:    "weixin:dm:user@im.wechat",
-		Files:        true,
+		FromProject: "source", FromPlatform: "feishu",
+		ToProject: "missing", ToSession: "weixin:dm:user@im.wechat",
 	}})
-	err := manager.Forward("source", "feishu", &Message{Files: []FileAttachment{{FileName: "x.txt", Data: []byte("x")}}})
-	if err == nil {
-		t.Fatal("Forward() error = nil, want missing target error")
+	consumed, err := manager.ForwardMessage("source", "feishu", &Message{Content: "private"})
+	if err == nil || !consumed {
+		t.Fatalf("ForwardMessage() = (%t, %v), want (true, error)", consumed, err)
 	}
 }
 
-func TestMessageForwardManager_FromSessionAndForwardOnly(t *testing.T) {
+func TestMessageForwardManager_ChatCommandBypassesMatchingRoute(t *testing.T) {
 	targetPlatform := newMessageForwardTargetPlatform("weixin")
 	targetEngine := NewEngine("target", &stubAgent{}, []Platform{targetPlatform}, "", LangEnglish)
 	manager := NewMessageForwardManager([]MessageForwardRule{{
-		FromProject:  "source",
-		FromPlatform: "feishu",
-		FromSession:  "feishu:bridge:user",
-		ToProject:    "target",
-		ToSession:    "weixin:dm:user@im.wechat",
-		Files:        true,
-		ForwardOnly:  true,
+		FromProject: "source", FromPlatform: "feishu", FromSession: "feishu:bridge:user",
+		ToProject: "target", ToSession: "weixin:dm:user@im.wechat",
 	}})
 	manager.RegisterEngine("target", targetEngine)
 
-	forwardOnly, err := manager.ForwardMessage("source", "feishu", &Message{
-		SessionKey: "feishu:other:user",
-		Files:      []FileAttachment{{FileName: "other.txt", Data: []byte("other")}},
+	decision, err := manager.RouteMessage("source", "feishu", &Message{
+		SessionKey: "feishu:bridge:user",
+		Content:    "/CHAT   explain this file",
+		Files:      []FileAttachment{{FileName: "private.txt", Data: []byte("private")}},
 	})
-	if err != nil || forwardOnly {
-		t.Fatalf("other session ForwardMessage() = (%t, %v), want (false, nil)", forwardOnly, err)
+	if err != nil {
+		t.Fatalf("RouteMessage() error = %v", err)
+	}
+	if !decision.ChatRequested || decision.ChatContent != "explain this file" || decision.Consumed {
+		t.Fatalf("decision = %#v, want chat request with stripped content", decision)
+	}
+	if got := targetPlatform.getSent(); len(got) != 0 {
+		t.Fatalf("chat command text was forwarded: %#v", got)
 	}
 	if len(targetPlatform.files) != 0 {
-		t.Fatalf("other session forwarded files: %#v", targetPlatform.files)
-	}
-
-	forwardOnly, err = manager.ForwardMessage("source", "feishu", &Message{
-		SessionKey: "feishu:bridge:user",
-		Content:    "ordinary text",
-	})
-	if err != nil || forwardOnly {
-		t.Fatalf("text-only ForwardMessage() = (%t, %v), want (false, nil)", forwardOnly, err)
-	}
-
-	forwardOnly, err = manager.ForwardMessage("source", "feishu", &Message{
-		SessionKey: "feishu:bridge:user",
-		Files:      []FileAttachment{{FileName: "bridge.txt", Data: []byte("bridge")}},
-	})
-	if err != nil || !forwardOnly {
-		t.Fatalf("matching file ForwardMessage() = (%t, %v), want (true, nil)", forwardOnly, err)
-	}
-	if len(targetPlatform.files) != 1 || targetPlatform.files[0].FileName != "bridge.txt" {
-		t.Fatalf("matching session files = %#v", targetPlatform.files)
+		t.Fatalf("chat command attachment was forwarded: %#v", targetPlatform.files)
 	}
 }
 
-func TestMessageForwardManager_ForwardOnlySurvivesDeliveryFailure(t *testing.T) {
+func TestMessageForwardManager_ChatCommandRequiresMatchingRoute(t *testing.T) {
 	manager := NewMessageForwardManager([]MessageForwardRule{{
-		FromProject:  "source",
-		FromPlatform: "feishu",
-		FromSession:  "feishu:bridge:user",
-		ToProject:    "missing",
-		ToSession:    "weixin:dm:user@im.wechat",
-		Files:        true,
-		ForwardOnly:  true,
+		FromProject: "source", FromPlatform: "feishu", FromSession: "feishu:bridge:user",
+		ToProject: "target", ToSession: "weixin:dm:user@im.wechat",
 	}})
-	forwardOnly, err := manager.ForwardMessage("source", "feishu", &Message{
-		SessionKey: "feishu:bridge:user",
-		Files:      []FileAttachment{{FileName: "private.txt", Data: []byte("private")}},
+	decision, err := manager.RouteMessage("source", "feishu", &Message{
+		SessionKey: "feishu:other:user", Content: "/chat local question",
 	})
-	if err == nil || !forwardOnly {
-		t.Fatalf("ForwardMessage() = (%t, %v), want (true, error)", forwardOnly, err)
+	if err != nil {
+		t.Fatalf("RouteMessage() error = %v", err)
+	}
+	if decision.ChatRequested || decision.Consumed {
+		t.Fatalf("decision = %#v, want unmatched message untouched", decision)
+	}
+}
+
+func TestParseForwardChatCommandRejectsLookalikes(t *testing.T) {
+	for _, content := range []string{"chat hello", "/chatty hello", "/chat-agent hello"} {
+		if got, ok := parseForwardChatCommand(content); ok {
+			t.Fatalf("parseForwardChatCommand(%q) = (%q, true), want no match", content, got)
+		}
 	}
 }

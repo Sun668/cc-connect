@@ -209,6 +209,7 @@ const (
 	MsgSideChatUsage             MsgKey = "side_chat_usage"
 	MsgSideChatGroupOnly         MsgKey = "side_chat_group_only"
 	MsgSideChatStartFailed       MsgKey = "side_chat_start_failed"
+	MsgMessageForwardChatUsage   MsgKey = "message_forward_chat_usage"
 	MsgNoExecution               MsgKey = "no_execution"
 	MsgPreviousProcessing        MsgKey = "previous_processing"
 	MsgQueueFull                 MsgKey = "queue_full"
@@ -932,6 +933,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "建立獨立話題失敗，請重試。",
 		LangJapanese:           "サイドチャットを開始できませんでした。もう一度お試しください。",
 		LangSpanish:            "No se pudo iniciar el chat paralelo. Inténtalo de nuevo.",
+	},
+	MsgMessageForwardChatUsage: {
+		LangEnglish:            "Usage: `/chat <message>` — send this message to the Agent instead of forwarding it.",
+		LangChinese:            "用法：`/chat <内容>` — 将该条消息交给 Agent，而不是直接转发。",
+		LangTraditionalChinese: "用法：`/chat <內容>` — 將該則訊息交給 Agent，而不是直接轉發。",
+		LangJapanese:           "使い方: `/chat <メッセージ>` — 転送せず、このメッセージを Agent に送ります。",
+		LangSpanish:            "Uso: `/chat <mensaje>` — envía este mensaje al Agent en lugar de reenviarlo.",
 	},
 	MsgFailedToStartAgentSession: {
 		LangEnglish:            "❌ Error: failed to start agent session",

@@ -152,25 +152,20 @@ type Config struct {
 }
 
 // MessageForwardConfig controls deterministic platform-to-platform forwarding.
-// It is disabled by default and must be explicitly enabled in config.toml.
+// Defining at least one rule enables forwarding; an empty rule list disables it.
 type MessageForwardConfig struct {
-	Enabled bool                       `toml:"enabled"`
-	Rules   []MessageForwardRuleConfig `toml:"rules"`
+	Rules []MessageForwardRuleConfig `toml:"rules"`
 }
 
 // MessageForwardRuleConfig selects one inbound project/platform and one
-// proactive target session. Payload switches are explicit so adding a rule
-// never starts forwarding more user data than the operator intended.
+// proactive target session. Matching messages are always forwarded in full;
+// /chat is the sole explicit escape into the source Agent flow.
 type MessageForwardRuleConfig struct {
 	FromProject  string `toml:"from_project"`
 	FromPlatform string `toml:"from_platform"`
 	FromSession  string `toml:"from_session,omitempty"`
 	ToProject    string `toml:"to_project"`
 	ToSession    string `toml:"to_session"`
-	Text         bool   `toml:"text"`
-	Images       bool   `toml:"images"`
-	Files        bool   `toml:"files"`
-	ForwardOnly  bool   `toml:"forward_only"`
 }
 
 // CronConfig controls cron job behavior.
@@ -1201,11 +1196,8 @@ func (c *Config) validateInternal(permissive bool) error {
 }
 
 func validateMessageForwardConfig(c *Config) error {
-	if !c.MessageForward.Enabled {
-		return nil
-	}
 	if len(c.MessageForward.Rules) == 0 {
-		return fmt.Errorf("config: message_forward.enabled requires at least one [[message_forward.rules]] entry")
+		return nil
 	}
 
 	projects := make(map[string]ProjectConfig, len(c.Projects))
@@ -1226,10 +1218,7 @@ func validateMessageForwardConfig(c *Config) error {
 		if strings.TrimSpace(rule.ToSession) == "" {
 			return fmt.Errorf("config: %s.to_session is required", prefix)
 		}
-		if !rule.Text && !rule.Images && !rule.Files {
-			return fmt.Errorf("config: %s must enable at least one of text, images, or files", prefix)
-		}
-		if (rule.Images || rule.Files) && strings.EqualFold(strings.TrimSpace(c.AttachmentSend), "off") {
+		if strings.EqualFold(strings.TrimSpace(c.AttachmentSend), "off") {
 			return fmt.Errorf("config: %s forwards attachments but attachment_send is off", prefix)
 		}
 

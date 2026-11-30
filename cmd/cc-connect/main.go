@@ -1006,7 +1006,7 @@ func main() {
 
 	// Wire deterministic cross-project message forwarding before platforms
 	// start, so the first inbound event can already reach its configured target.
-	if cfg.MessageForward.Enabled {
+	if len(cfg.MessageForward.Rules) > 0 {
 		rules := make([]core.MessageForwardRule, 0, len(cfg.MessageForward.Rules))
 		for _, rule := range cfg.MessageForward.Rules {
 			rules = append(rules, core.MessageForwardRule{
@@ -1015,10 +1015,6 @@ func main() {
 				FromSession:  rule.FromSession,
 				ToProject:    rule.ToProject,
 				ToSession:    rule.ToSession,
-				Text:         rule.Text,
-				Images:       rule.Images,
-				Files:        rule.Files,
-				ForwardOnly:  rule.ForwardOnly,
 			})
 		}
 		forwardManager := core.NewMessageForwardManager(rules)

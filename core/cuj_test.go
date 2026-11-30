@@ -1401,11 +1401,12 @@ func TestCUJ_A5_FileReachesAgent(t *testing.T) {
 	}
 }
 
-// CUJ-A10 · Files bridge in both directions while ordinary text stays local.
+// CUJ-A10 · Messages bridge in both directions while /chat explicitly enters
+// the local Agent flow.
 // Proactive delivery writes directly to the target platform and never re-enters
-// ReceiveMessage, so each inbound file is copied exactly once rather than
+// ReceiveMessage, so each inbound message is copied exactly once rather than
 // bouncing between the two rules.
-func TestCUJ_A10_BidirectionalFileForwardingDoesNotLoop(t *testing.T) {
+func TestCUJ_A10_BidirectionalMessageForwardingRequiresChatCommandForAgent(t *testing.T) {
 	feishu := newMessageForwardTargetPlatform("feishu")
 	weixin := newMessageForwardTargetPlatform("weixin")
 	feishuAgent := &cujAgent{}
@@ -1415,11 +1416,11 @@ func TestCUJ_A10_BidirectionalFileForwardingDoesNotLoop(t *testing.T) {
 	manager := NewMessageForwardManager([]MessageForwardRule{
 		{
 			FromProject: "feishu-project", FromPlatform: "feishu", FromSession: "feishu:bridge:user",
-			ToProject: "weixin-project", ToSession: "weixin:dm:user@im.wechat", Files: true, ForwardOnly: true,
+			ToProject: "weixin-project", ToSession: "weixin:dm:user@im.wechat",
 		},
 		{
 			FromProject: "weixin-project", FromPlatform: "weixin", FromSession: "weixin:dm:user@im.wechat",
-			ToProject: "feishu-project", ToSession: "feishu:bridge:user", Files: true, ForwardOnly: true,
+			ToProject: "feishu-project", ToSession: "feishu:bridge:user",
 		},
 	})
 	manager.RegisterEngine("feishu-project", feishuEngine)
@@ -1440,6 +1441,18 @@ func TestCUJ_A10_BidirectionalFileForwardingDoesNotLoop(t *testing.T) {
 			}
 		}
 		return prompts, fileSends
+	}
+	lastAgentPrompt := func(agent *cujAgent) string {
+		agent.mu.Lock()
+		sessions := append([]*cujAgentSession(nil), agent.sessions...)
+		agent.mu.Unlock()
+		for i := len(sessions) - 1; i >= 0; i-- {
+			prompts := sessions[i].getSentPrompts()
+			if len(prompts) > 0 {
+				return prompts[len(prompts)-1]
+			}
+		}
+		return ""
 	}
 	waitFor := func(description string, condition func() bool) {
 		t.Helper()
@@ -1469,7 +1482,7 @@ func TestCUJ_A10_BidirectionalFileForwardingDoesNotLoop(t *testing.T) {
 	}
 
 	// User action 2: a file from the configured Feishu session appears once in
-	// Weixin and forward_only keeps it away from the Feishu agent.
+	// Weixin and the forwarding route keeps it away from the Feishu agent.
 	feishuEngine.ReceiveMessage(feishu, &Message{
 		SessionKey: "feishu:bridge:user", Platform: "feishu", MessageID: "file-1",
 		UserID: "user", Content: "bridge this", ReplyCtx: "feishu-bridge-ctx",
@@ -1499,19 +1512,87 @@ func TestCUJ_A10_BidirectionalFileForwardingDoesNotLoop(t *testing.T) {
 		t.Fatalf("Weixin file count = %d, want 1 (no forwarding loop)", len(weixin.files))
 	}
 	if prompts, _ := agentStats(weixinAgent); prompts != 0 {
-		t.Fatalf("Weixin agent prompts = %d, want 0 for forward-only file", prompts)
+		t.Fatalf("Weixin agent prompts = %d, want 0 for forwarded file", prompts)
 	}
 
-	// User action 4: ordinary text in the configured bridge session selects no
-	// payload under a files-only rule, so it still follows the normal Agent path.
+	// User action 4: ordinary text in the configured Feishu session is copied
+	// directly to Weixin and does not start an Agent turn.
 	feishuEngine.ReceiveMessage(feishu, &Message{
 		SessionKey: "feishu:bridge:user", Platform: "feishu", MessageID: "text-1",
 		UserID: "user", Content: "ordinary text", ReplyCtx: "feishu-bridge-ctx",
 	})
-	waitFor("ordinary bridge-session text to reach agent", func() bool {
+	if got := weixin.getSent(); len(got) != 2 || got[1] != "ordinary text" {
+		t.Fatalf("Weixin text = %#v, want direct ordinary-text forwarding", got)
+	}
+	if prompts, _ := agentStats(feishuAgent); prompts != 1 {
+		t.Fatalf("Feishu agent prompts = %d, want only the non-matching session", prompts)
+	}
+
+	// User action 5: ordinary text in the configured Weixin session behaves the
+	// same way in the reverse direction.
+	weixinEngine.ReceiveMessage(weixin, &Message{
+		SessionKey: "weixin:dm:user@im.wechat", Platform: "weixin", MessageID: "text-2",
+		UserID: "user@im.wechat", Content: "back to feishu", ReplyCtx: "weixin-ctx",
+	})
+	if got := feishu.getSent(); len(got) < 2 || got[len(got)-1] != "back to feishu" {
+		t.Fatalf("Feishu text = %#v, want direct reverse forwarding", got)
+	}
+	if prompts, _ := agentStats(weixinAgent); prompts != 0 {
+		t.Fatalf("Weixin agent prompts = %d, want 0 for ordinary forwarded text", prompts)
+	}
+
+	// User action 6: /chat is removed and the remaining message enters the
+	// source Agent instead of crossing the bridge.
+	feishuEngine.ReceiveMessage(feishu, &Message{
+		SessionKey: "feishu:bridge:user", Platform: "feishu", MessageID: "chat-1",
+		UserID: "user", Content: "/chat analyze locally", ReplyCtx: "feishu-bridge-ctx",
+	})
+	waitFor("explicit Feishu chat command to reach agent", func() bool {
 		prompts, _ := agentStats(feishuAgent)
 		return prompts == 2
 	})
+	if got := lastAgentPrompt(feishuAgent); got != "analyze locally" {
+		t.Fatalf("Feishu Agent prompt = %q, want stripped /chat content", got)
+	}
+	if got := weixin.getSent(); len(got) != 2 {
+		t.Fatalf("/chat message crossed bridge: %#v", got)
+	}
+
+	// User action 7: bare /chat shows localized usage and neither forwards nor
+	// invokes the Agent.
+	feishuEngine.ReceiveMessage(feishu, &Message{
+		SessionKey: "feishu:bridge:user", Platform: "feishu", MessageID: "chat-usage",
+		UserID: "user", Content: "/chat", ReplyCtx: "feishu-bridge-ctx",
+	})
+	waitFor("bare chat command usage", func() bool {
+		for _, sent := range feishu.getSent() {
+			if sent == feishuEngine.i18n.T(MsgMessageForwardChatUsage) {
+				return true
+			}
+		}
+		return false
+	})
+	if prompts, _ := agentStats(feishuAgent); prompts != 2 {
+		t.Fatalf("Feishu agent prompts = %d, want bare /chat to be usage-only", prompts)
+	}
+
+	// User action 8: the same /chat escape works from Weixin to its local
+	// Agent, proving the behavior is symmetric rather than Feishu-specific.
+	feishuSentBeforeChat := len(feishu.getSent())
+	weixinEngine.ReceiveMessage(weixin, &Message{
+		SessionKey: "weixin:dm:user@im.wechat", Platform: "weixin", MessageID: "chat-2",
+		UserID: "user@im.wechat", Content: "/chat keep local", ReplyCtx: "weixin-ctx",
+	})
+	waitFor("explicit Weixin chat command to reach agent", func() bool {
+		prompts, _ := agentStats(weixinAgent)
+		return prompts == 1
+	})
+	if got := lastAgentPrompt(weixinAgent); got != "keep local" {
+		t.Fatalf("Weixin Agent prompt = %q, want stripped /chat content", got)
+	}
+	if got := len(feishu.getSent()); got != feishuSentBeforeChat {
+		t.Fatalf("Weixin /chat crossed bridge: Feishu sent count %d -> %d", feishuSentBeforeChat, got)
+	}
 }
 
 // CUJ-A6 / A7 are intentionally covered at the platform layer

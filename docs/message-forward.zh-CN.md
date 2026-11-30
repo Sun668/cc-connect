@@ -1,13 +1,14 @@
-# 跨平台文件转发安装与配置
+# 跨平台消息转发安装与配置
 
-本文说明如何安装包含 `message_forward` 功能的 cc-connect，并配置飞书与微信个人号（Weixin / ilink）之间的双向文件转发。
+本文说明如何安装包含 `message_forward` 功能的 cc-connect，并配置微信 clawbot 与指定飞书群聊之间的双向消息转发。
 
 配置完成后可以实现：
 
-- 指定飞书会话中的图片和文件转发到指定微信会话。
-- 指定微信会话中的图片和文件转发到指定飞书会话。
-- `forward_only = true` 时，匹配的附件只转发，不交给源项目的 Agent 解析。
-- 普通文本以及未匹配 `from_session` 的其他会话仍按原流程交给 Agent。
+- 指定飞书会话中的文本、图片和文件直接转发到指定微信会话。
+- 指定微信会话中的文本、图片和文件直接转发到指定飞书会话。
+- 匹配路由的消息固定直接转发，不触发源项目的 Agent，无需额外开关。
+- 在匹配的会话中使用 `/chat <内容>`，可让该条消息不转发，显式进入本侧 Agent 对话。
+- 未匹配 `from_session` 的其他会话仍按原流程交给 Agent。
 - 转发使用主动发送，不会重新生成入站消息，因此双向规则不会形成循环。
 
 ## 1. 前置条件
@@ -116,14 +117,11 @@ cc-connect weixin setup --project weixin-bridge
 
 `from_session` 和 `to_session` 使用相同的 Session Key 规则。两者看起来不同，是因为飞书与微信的平台会话结构不同。
 
-## 5. 配置双向文件转发
+## 5. 配置双向消息转发
 
 将以下内容加入 `config.toml`，并替换项目名和两个 Session Key：
 
 ```toml
-[message_forward]
-enabled = true
-
 # 飞书指定会话 -> 微信指定会话
 [[message_forward.rules]]
 from_project = "feishu-project"
@@ -131,10 +129,6 @@ from_platform = "feishu"
 from_session = "feishu:<chat_id>:<user_open_id>"
 to_project = "weixin-bridge"
 to_session = "weixin:dm:<user_id>@im.wechat"
-text = false
-images = true
-files = true
-forward_only = true
 
 # 微信指定会话 -> 飞书指定会话
 [[message_forward.rules]]
@@ -143,10 +137,6 @@ from_platform = "weixin"
 from_session = "weixin:dm:<user_id>@im.wechat"
 to_project = "feishu-project"
 to_session = "feishu:<chat_id>:<user_open_id>"
-text = false
-images = true
-files = true
-forward_only = true
 ```
 
 字段含义：
@@ -158,12 +148,8 @@ forward_only = true
 | `from_session` | 可选的精确来源会话；省略后会匹配该项目和平台的所有会话 |
 | `to_project` | 执行主动发送的目标项目 |
 | `to_session` | 完整的目标 Session Key，平台类型包含在该值的前缀中 |
-| `text` | 是否转发文本 |
-| `images` | 是否转发图片 |
-| `files` | 是否转发文件 |
-| `forward_only` | 匹配到可转发内容后，是否阻止该入站消息继续进入源 Agent |
 
-`forward_only` 只在规则实际选中了内容时生效。例如 `text = false` 时，指定会话中的普通文本不会被拦截，仍会正常进入 Codex。为了避免附件在转发失败时意外进入 Agent，匹配到附件后即使目标投递失败，`forward_only = true` 仍会拦截 Agent。
+匹配规则后，文本、图片和文件都会直接转发，不会启动 Codex，也无需其他行为开关。需要与本侧 Agent 对话时发送 `/chat <内容>`；cc-connect 会去掉 `/chat` 前缀，将剩余内容交给 Agent，并且不会把该条消息或附件转发到另一端。只发送 `/chat` 会返回用法提示。即使目标投递失败，匹配的普通消息仍会被转发流程消费，不会意外进入 Agent。
 
 ## 6. 安装并启动守护进程
 
@@ -193,17 +179,18 @@ platform ready project=weixin-bridge platform=weixin
 
 依次执行以下测试：
 
-1. 在配置的飞书会话发送文件：微信应收到文件，飞书侧 Codex 不应解析该文件。
-2. 在另一个飞书会话发送文件：微信不应收到，文件应按原流程进入该会话的 Agent。
-3. 在配置的飞书会话发送普通文本：文本应正常进入飞书项目的 Agent。
-4. 在配置的微信会话发送文件：目标飞书会话应收到，微信侧 Agent 不应解析该文件。
-5. 确认每个文件只投递一次，没有飞书和微信之间的往返循环。
+1. 在配置的飞书会话发送普通文本或文件：微信应收到，飞书侧 Codex 不应处理该消息。
+2. 在配置的飞书会话发送 `/chat 请总结刚才的内容`：微信不应收到该命令，飞书侧 Codex 应收到“请总结刚才的内容”。
+3. 在另一个飞书会话发送消息：微信不应收到，消息应按原流程进入该会话的 Agent。
+4. 在配置的微信会话发送普通文本或文件：目标飞书会话应收到，微信侧 Agent 不应处理该消息。
+5. 在配置的微信会话发送 `/chat <内容>`：该条消息应只进入微信侧 Agent。
+6. 确认每条消息只投递一次，没有飞书和微信之间的往返循环。
 
 成功转发时日志会出现：
 
 ```text
 message forwarded
-message consumed by forward-only rule
+message consumed by forwarding rule
 ```
 
 ## 8. 常见问题
@@ -212,11 +199,11 @@ message consumed by forward-only rule
 
 先从目标微信账号给机器人发送一条消息，确保 `context_token` 已缓存；同时检查 `allow_from`、Token 和 ilink 登录状态。
 
-### 文件被转发后仍触发 Codex
+### 消息被转发后仍触发 Codex
 
-确认对应规则设置了 `forward_only = true`，并检查入站 Session Key 是否与 `from_session` 完全一致。
+检查入站 Session Key 是否与 `from_session` 完全一致。匹配规则的消息固定只转发，不存在额外的默认转发开关。
 
-### 其他飞书群的文件也被转发
+### 其他飞书群的消息也被转发
 
 确认规则没有省略 `from_session`。省略该字段表示匹配同一来源项目和平台下的所有会话。
 
@@ -224,8 +211,7 @@ message consumed by forward-only rule
 
 检查以下内容：
 
-- `[message_forward]` 下至少有一条规则。
-- 每条规则至少启用 `text`、`images`、`files` 中的一项。
+- 至少配置一条 `[[message_forward.rules]]`；存在规则即启用转发。
 - `from_project` 和 `to_project` 都已在 `[[projects]]` 中定义。
 - `from_session` 的平台前缀与 `from_platform` 一致。
 - `to_session` 的平台已配置在 `to_project` 中。

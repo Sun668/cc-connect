@@ -360,20 +360,21 @@ level = "info" # debug, info, warn, error
 # =============================================================================
 # Message Forwarding / 消息转发
 # =============================================================================
-# Deterministically copy selected inbound payloads to a proactive session in
-# another (or the same) project. Disabled by default; setting up platforms alone
-# never enables forwarding. The target platform must support proactive sends.
+# Deterministically copy inbound messages to a proactive session in
+# another (or the same) project. Defining a rule enables it; setting up platforms
+# alone never enables forwarding. The target platform must support proactive sends.
 # For Weixin, the target user must first message the bot so its context_token is
 # cached. Forwarded payloads are sent directly and do not trigger another
-# forwarding rule, which prevents loops.
+# forwarding rule, which prevents loops. A matching route always forwards the
+# complete message and does not invoke the source Agent. Send `/chat <message>`
+# to keep that one message on the source side and explicitly enter its Agent
+# conversation.
 #
-# 将选定的入站消息确定性地复制到同一项目或另一项目的主动消息会话。默认关闭；
-# 仅配置平台不会自动开启转发。目标平台必须支持主动发送。微信目标用户需先给机器人
+# 将入站消息确定性地复制到同一项目或另一项目的主动消息会话。定义规则即启用转发；
+# 仅配置平台不会自动开启。目标平台必须支持主动发送。微信目标用户需先给机器人
 # 发一条消息以缓存 context_token。转发内容不会作为新的入站消息再次触发规则，因此
-# 不会形成循环。
-#
-# [message_forward]
-# enabled = true
+# 不会形成循环。匹配规则后固定转发整条消息且不触发来源侧 Agent。用户可发送
+# `/chat <内容>`，让该条消息留在来源侧并显式进入本侧 Agent 对话。
 #
 # [[message_forward.rules]]
 # from_project = "my-backend"
@@ -381,10 +382,6 @@ level = "info" # debug, info, warn, error
 # from_session = "feishu:oc_chat:ou_user" # Optional exact source; omit to match every session on the source platform / 可选精确来源；省略则匹配源平台全部会话
 # to_project = "my-weixin-bridge"
 # to_session = "weixin:dm:user@im.wechat"
-# text = false
-# images = true
-# files = true
-# forward_only = true # When a selected payload is forwarded, do not send that inbound message to the source Agent / 选中的内容完成转发后，不再交给源项目 Agent
 
 # =============================================================================
 # Auto-Compress (after each turn) / 自动压缩（每轮结束后）
